@@ -26,6 +26,10 @@ The app never re-implements a rule: it calls the module for the decision and der
 
 ## Running it
 
+Needs a recent Streamlit. The app is written and tested on **1.65.0**, and it uses
+`st.container(key=...)`, `st.data_editor` and `st.toggle`; the 1.23 this project used to name
+predates two of those, so it could not run the app.
+
 ```bash
 # from the project folder, first time only
 py -m venv .venv

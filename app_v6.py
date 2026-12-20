@@ -51,7 +51,10 @@ srtf_pick, simulate_round_robin) in this folder. With an older copy the CPU
 section still works and says what is missing.
 
 app_v5.py, app_v4.py, app_v3.py, app.py, app_v2.py and memory_demo.py are left untouched.
-Needs Streamlit 1.23 or newer (that is when editable tables arrived).
+Needs a recent Streamlit: it is written and tested on 1.65.0. The page uses
+st.container(key=...) for the section fade, st.data_editor for the tables and
+st.toggle for compare mode, and 1.23 has none of the last two, so the version
+this file first named could not run it.
 """
 
 import contextlib
@@ -2543,8 +2546,9 @@ SECTIONS = [
     (
         "Memory allocation",
         "memory",
-        "First fit and best fit on a memory layout you build yourself, one request at a time, "
-        "with the reason written out for every placement and every refusal.",
+        "First fit on a memory layout you build yourself, one request at a time, with the "
+        "reason written out for every placement and every refusal. Best fit and worst fit "
+        "are not built yet: this section shows first fit only.",
     ),
     (
         "Page replacement",
