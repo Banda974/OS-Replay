@@ -34,7 +34,7 @@ What changed in app_v4.py:
     rule shows the average of all three
   - a third rule, SRTF (preemptive), sits next to FCFS and SJF
   - a fourth rule, Round Robin, with a quantum you set on the page
-  - a third section, Page replacement, with FIFO and LRU over your own
+  - a third section, Page replacement, with FIFO, LRU and OPT over your own
     reference string and your own number of frames
 
 The page still does not re-implement the rules:
@@ -2666,8 +2666,9 @@ def page_steps_table_html(steps, frame_count, colors):
 
 
 def page_note(runs):
-    """Where the two rules first disagree, and what it cost."""
+    """Where the rules first disagree, what it cost, and where OPT stands."""
     fifo, lru = runs[0], runs[1]
+    best = runs[2] if len(runs) > 2 else None
     lines = []
 
     for a, b in zip(fifo["steps"], lru["steps"]):
@@ -2686,6 +2687,13 @@ def page_note(runs):
         f"FIFO ends with {fifo['totals']['faults']} faults and LRU with {lru['totals']['faults']}, "
         f"out of {fifo['totals']['references']} references."
     )
+    if best is not None:
+        lines.append(
+            f"OPT, which can see the references still to come, ends with "
+            f"{best['totals']['faults']}: that is the fewest faults any rule could have on this "
+            "input, so it is the number FIFO and LRU are measured against rather than a rule a real "
+            "system could run."
+        )
     if lru["totals"]["faults"] < fifo["totals"]["faults"]:
         lines.append(
             "The difference is use: FIFO decides by age alone, so it can throw out a page that is still "
@@ -2700,9 +2708,57 @@ def page_note(runs):
     return " ".join(lines)
 
 
+def page_load_spec_case():
+    """Put the lecture's reference string and frame count on the page."""
+    case = page_replacement.SPEC_CASE
+    st.session_state["page_refs"] = [{"Page": str(page)} for page in case["references"]]
+    st.session_state["page_refs_rev"] += 1
+    st.session_state["page_frames_kept"] = case["frames"]
+    st.session_state["page_frames"] = case["frames"]
+    st.session_state["page_last_run"] = page_payload(case["references"], case["frames"])
+
+
+def render_page_spec_case():
+    """The lecture's own case, run, with pass or fail against its answer."""
+    rows = page_replacement.check_spec_case()
+    passed = sum(1 for row in rows if row["ok"])
+    body = []
+    for row in rows:
+        mark = (
+            '<span class="case-pass">pass</span>'
+            if row["ok"]
+            else '<span class="case-fail">FAIL</span>'
+        )
+        body.append(
+            "<tr>"
+            f"<td>{row['rule']}</td>"
+            f'<td class="num">{row["expected"]}</td>'
+            f'<td class="num">{row["got"]}</td>'
+            f"<td>{mark}</td>"
+            "</tr>"
+        )
+    st.markdown(
+        '<div class="os-note"><b>The lecture test case.</b> The lecture reference string on 3 frames '
+        "must give 15 faults for FIFO, 12 for LRU and 9 for OPT. The app runs it here: "
+        f"<b>{passed} of {len(rows)} match</b>.</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        '<table class="os-tbl"><thead><tr><th>Rule</th><th class="num">Expected faults</th>'
+        '<th class="num">The app gives</th><th>Result</th></tr></thead>'
+        f'<tbody>{"".join(body)}</tbody></table>',
+        unsafe_allow_html=True,
+    )
+    st.button(
+        "Load the lecture case into the table above",
+        key="page_load_spec",
+        on_click=page_load_spec_case,
+    )
+
+
 def render_page_results(references, frames):
     runs = []
-    for title, sentence, victim in page_replacement.rules():
+    for title, sentence, victim in page_replacement.rules(references):
         steps = page_replacement.simulate(references, frames, victim)
         runs.append(
             {
@@ -2743,6 +2799,8 @@ def render_page_results(references, frames):
     )
     st.caption("Green is the lower fault count on this input. Fault rate = faults / references.")
 
+    render_page_spec_case()
+
     for run in runs:
         st.markdown(f'<div class="os-h">{run["title"]}</div>', unsafe_allow_html=True)
         st.markdown(f'<div class="os-sub">{run["sub"]}</div>', unsafe_allow_html=True)
@@ -2754,7 +2812,7 @@ def render_page_results(references, frames):
     st.markdown('<div class="os-note">' + page_note(runs) + "</div>", unsafe_allow_html=True)
 
     with_more = []
-    for title, _sentence, victim in page_replacement.rules():
+    for title, _sentence, victim in page_replacement.rules(references):
         counted = page_replacement.totals(page_replacement.simulate(references, frames + 1, victim))
         with_more.append(f"{title} {counted['faults']}")
     fifo_here = runs[0]["totals"]["faults"]
@@ -2782,7 +2840,9 @@ def render_page_tab():
     st.title("OS Replay: Page replacement")
     st.caption(
         "Memory holds only a few pages at a time. When a page that is not there is asked for, one of the "
-        "pages that is there has to go. FIFO and LRU are two rules for choosing which one."
+        "pages that is there has to go. FIFO, LRU and OPT are three rules for choosing which one; "
+        "OPT is allowed to look ahead, so it is the best possible result rather than a rule you could "
+        "actually run."
     )
 
     if page_replacement is None:
@@ -2829,8 +2889,8 @@ def render_page_tab():
         st.session_state["page_frames_kept"] = int(frames)
     with f2:
         st.caption(
-            "Both rules run on the same references and the same number of frames, so the two fault counts "
-            "are directly comparable."
+            "All three rules run on the same references and the same number of frames, so their fault "
+            "counts are directly comparable."
         )
 
     edited = st.data_editor(
@@ -2936,8 +2996,8 @@ SECTIONS = [
     (
         "Page replacement",
         "pages",
-        "FIFO and LRU on the same page references, frame by frame, with the fault count and "
-        "the fault rate of each rule.",
+        "FIFO, LRU and OPT on the same page references, frame by frame, with the fault count and "
+        "the fault rate of each rule, and OPT as the best possible result.",
     ),
 ]
 
