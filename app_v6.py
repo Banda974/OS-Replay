@@ -8,6 +8,15 @@ background); the stylesheet below adds the gradients, the frosted glass panels
 and the gradient pill in the sidebar. Without the config file the page still
 turns dark, but the input boxes and the editable tables keep their light theme.
 
+What changed in this version:
+  - a Dashboard section: every rule on the same processes, with the headline
+    numbers, the winner on each measure, the averages as bars, waiting per
+    process, the busy and idle share and the per-process breakdown
+  - seven CPU rules: the three Priority rules joined FCFS, SJF, SRTF and Round
+    Robin, and every table carries the priority column
+  - the Remaining column for the preemptive rules, and a scheduling-criteria
+    panel with CPU utilization and throughput
+
 What changed since app_v5.py:
   - a dark navy page with soft blue and purple gradient blobs behind it
   - the cards and the tables are frosted glass: translucent fill, a thin light
@@ -397,6 +406,21 @@ hr { border-color: rgba(255,255,255,0.10); }
 .os-tbl tr.changed td:first-child { box-shadow:inset 3px 0 0 #8B5CF6; }
 .case-pass { color:#4ADE80; font-weight:700; }
 .case-fail { color:#FF8A8A; font-weight:700; }
+
+/* ---------- dashboard: the KPI cards and the busy bar ---------- */
+.kpi-row { display:flex; gap:14px; flex-wrap:wrap; margin:6px 0 4px 0; }
+.kpi { flex:1 1 210px; border:1px solid rgba(255,255,255,0.10); border-radius:14px;
+       background:linear-gradient(158deg, rgba(255,255,255,0.06), rgba(255,255,255,0.022));
+       box-shadow:0 10px 28px rgba(3,7,18,0.40), inset 0 1px 0 rgba(255,255,255,0.06);
+       padding:14px 16px 12px 16px; }
+.kpi .kpi-lab { font-size:11.5px; font-weight:700; letter-spacing:.07em; text-transform:uppercase;
+                color:#8FA0C0; }
+.kpi .kpi-val { font-size:26px; font-weight:750; color:#F2F5FD; margin-top:4px;
+                font-variant-numeric:tabular-nums; line-height:1.15; }
+.kpi .kpi-sub { font-size:12.5px; color:#9FB0D0; margin-top:3px; }
+.stack { display:flex; height:26px; border-radius:8px; overflow:hidden; margin-top:6px;
+         border:1px solid rgba(255,255,255,0.09); background:rgba(255,255,255,0.04); }
+.stack div { height:100%; }
 
 /* ============================================================
    Motion. Everything here is inside the "no-preference" query, so
@@ -1459,12 +1483,14 @@ def render_extra_panels(processes, quantum):
         render_test_cases()
 
 
-def render_cpu_results(processes, quantum):
-    rules = cpu_rules(quantum)
-    order = [job["name"] for job in cpu_scheduler.as_jobs(processes)]
+def run_all_rules(processes, quantum):
+    """Run every rule on the same processes, with its numbers and its timeline.
 
+    The CPU section and the dashboard both call this, so the two can never
+    disagree about the same input.
+    """
     results = []
-    for rule in rules:
+    for rule in cpu_rules(quantum):
         timeline = rule["run"](processes)
         results.append(
             {
@@ -1477,6 +1503,12 @@ def render_cpu_results(processes, quantum):
                 "counted": cpu_scheduler.criteria(processes, timeline),
             }
         )
+    return results
+
+
+def render_cpu_results(processes, quantum):
+    order = [job["name"] for job in cpu_scheduler.as_jobs(processes)]
+    results = run_all_rules(processes, quantum)
 
     total = max(end for r in results for _name, _start, end in r["timeline"])
     total = max(total, 1)
@@ -1579,6 +1611,272 @@ def render_cpu_results(processes, quantum):
         "The rules come from cpu_scheduler.py in this folder; the processes above are yours. "
         "Nothing is saved: the file keeps its own sample list."
     )
+
+def switch_points(timeline):
+    """Every moment the process on the CPU changes: (moment, from, to)."""
+    points = []
+    previous = None
+    for name, start, _end in timeline:
+        if name != previous:
+            points.append((start, previous, name))
+            previous = name
+    return points
+
+
+def dashboard_table_html(results):
+    """Every headline number for every rule, the best in each column green."""
+    columns = [
+        ("Wait", "Average waiting", "low"),
+        ("Turnaround", "Average turnaround", "low"),
+        ("Response", "Average response", "low"),
+    ]
+    counted_columns = [
+        ("cpu_utilization", "CPU utilization", "high"),
+        ("throughput", "Throughput", "high"),
+        ("context_switches", "Context switches", "low"),
+    ]
+    best = {}
+    for key, _label, way in columns:
+        values = [average(r["rows"], key) for r in results]
+        best[key] = min(values) if way == "low" else max(values)
+    for key, _label, way in counted_columns:
+        values = [r["counted"][key] for r in results]
+        best[key] = min(values) if way == "low" else max(values)
+
+    head = "<th>Rule</th>" + "".join(
+        f'<th class="num">{label}</th>' for _k, label, _w in columns
+    ) + "".join(f'<th class="num">{label}</th>' for _k, label, _w in counted_columns)
+    body = []
+    for r in results:
+        cells = [f"<td>{r['title']}</td>"]
+        for key, _label, _way in columns:
+            value = average(r["rows"], key)
+            cls = "num good" if value == best[key] else "num"
+            cells.append(f'<td class="{cls}">{value:.2f}</td>')
+        for key, _label, _w in counted_columns:
+            value = r["counted"][key]
+            if key == "cpu_utilization":
+                shown = f"{value:.0%}"
+            elif key == "throughput":
+                shown = f"{value:.2f}"
+            else:
+                shown = f"{value}"
+            cls = "num good" if value == best[key] else "num"
+            cells.append(f'<td class="{cls}">{shown}</td>')
+        body.append("<tr>" + "".join(cells) + "</tr>")
+    return (
+        f'<table class="os-tbl"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+    )
+
+
+def names_in_a_row(names):
+    """'A', 'A and B', or 'A, B and C', so a sentence reads properly."""
+    names = list(names)
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} and {names[1]}"
+    return ", ".join(names[:-1]) + f" and {names[-1]}"
+
+
+def kpi_cards_html(results):
+    """The four headline cards: who wins, and whether anyone else ties."""
+    def values_for(key):
+        if key in ("Wait", "Turnaround"):
+            return [(r["title"], average(r["rows"], key)) for r in results]
+        return [(r["title"], r["counted"][key]) for r in results]
+
+    cards = []
+    for label, key, way, percent in (
+        ("Best average waiting", "Wait", "low", False),
+        ("Best average turnaround", "Turnaround", "low", False),
+        ("Best CPU utilization", "cpu_utilization", "high", True),
+        ("Fewest context switches", "context_switches", "low", False),
+    ):
+        values = values_for(key)
+        ordered = sorted(values, key=lambda pair: pair[1], reverse=(way == "high"))
+        value = ordered[0][1]
+        tied = [name for name, number in values if number == value]
+        shown = f"{value:.0%}" if percent else f"{value:.2f}"
+        if len(tied) == len(values):
+            tail = f"every rule ties at {shown}"
+        elif len(tied) > 1:
+            tail = f"{names_in_a_row(tied)}, tied"
+        else:
+            tail = tied[0]
+        cards.append(
+            '<div class="kpi">'
+            f'<div class="kpi-lab">{label}</div>'
+            f'<div class="kpi-val">{shown}</div>'
+            f'<div class="kpi-sub">{tail}</div>'
+            "</div>"
+        )
+    return '<div class="kpi-row">' + "".join(cards) + "</div>"
+
+
+def winner_sentences(results):
+    """The winner on each measure, named plainly."""
+    lines = []
+    for label, key in (
+        ("average waiting time", "Wait"),
+        ("average turnaround time", "Turnaround"),
+        ("average response time", "Response"),
+    ):
+        values = [(r["title"], average(r["rows"], key)) for r in results]
+        best_value = min(value for _name, value in values)
+        worst_value = max(value for _name, value in values)
+        if best_value == worst_value:
+            lines.append(f"On {label} every rule ties at {best_value:.2f}.")
+            continue
+        best = [name for name, value in values if value == best_value]
+        worst = [name for name, value in values if value == worst_value]
+        best_verb = "is" if len(best) == 1 else "are"
+        worst_verb = "is" if len(worst) == 1 else "are"
+        lines.append(
+            f"On {label} {names_in_a_row(best)} {best_verb} best at {best_value:.2f} and "
+            f"{names_in_a_row(worst)} {worst_verb} worst at {worst_value:.2f}."
+        )
+
+    fastest = max(results, key=lambda r: r["counted"]["throughput"])
+    fewest = min(results, key=lambda r: r["counted"]["context_switches"])
+    lines.append(
+        f"{fastest['title']} finishes the set soonest, at {fastest['counted']['throughput']:.2f} "
+        f"processes per unit of time, and {fewest['title']} changes the CPU least, "
+        f"{fewest['counted']['context_switches']} times."
+    )
+    return lines
+
+
+def busy_idle_html(counted):
+    """One bar: the share of the span the CPU was busy, and the share it was idle."""
+    busy = counted["busy"]
+    span = counted["span"] or 1
+    idle = max(span - busy, 0)
+    return (
+        '<div class="stack">'
+        f'<div style="width:{busy / span * 100:.2f}%;background:#5EE39B"></div>'
+        f'<div style="width:{idle / span * 100:.2f}%;background:rgba(255,255,255,0.10)"></div>'
+        "</div>"
+        f'<div class="os-waits">busy <b>{busy}</b> of {span} units '
+        f'(<b>{counted["cpu_utilization"]:.0%}</b>), idle <b>{idle}</b></div>'
+    )
+
+
+def render_dashboard_tab():
+    st.title("OS Replay: Dashboard")
+    st.caption(
+        "Every rule on the process set from the CPU section, in one place: the headline numbers, "
+        "which rule wins on which measure, and where the time goes."
+    )
+
+    if cpu_scheduler is None:
+        st.warning(
+            "cpu_scheduler.py could not be loaded from this folder, so there is nothing to analyse. "
+            "Keep cpu_scheduler.py next to app_v6.py. (" + str(CPU_PROBLEM) + ")"
+        )
+        return
+
+    rows = st.session_state.get("cpu_rows") or sample_cpu_rows()
+    processes, problems, _empty = validate_cpu(rows)
+    if problems:
+        st.warning(
+            "The process table in the CPU section still has rows that need fixing, so the dashboard "
+            "is showing the sample data instead. Fix those rows and come back.",
+            icon="⚠️",
+        )
+        processes, _problems, _empty = validate_cpu(sample_cpu_rows())
+
+    quantum = int(st.session_state.get("cpu_quantum_kept", 2) or 2)
+    results = run_all_rules(processes, quantum)
+    order = [job["name"] for job in cpu_scheduler.as_jobs(processes)]
+
+    legend = "".join(
+        f'<span><span class="os-dot" style="background:{color_for(job["name"], order)}"></span>'
+        f'{job["name"]}: arrives {job["arrival"]}, needs {job["burst"]}, '
+        f'priority {job["priority"]}</span>'
+        for job in cpu_scheduler.as_jobs(processes)
+    )
+    st.markdown(f'<div class="os-legend">{legend}</div>', unsafe_allow_html=True)
+    st.caption(f"{len(processes)} processes, Round Robin quantum {quantum}, seven rules.")
+
+    st.markdown(kpi_cards_html(results), unsafe_allow_html=True)
+
+    st.markdown('<div class="os-h">Every rule, every headline number</div>', unsafe_allow_html=True)
+    st.markdown(dashboard_table_html(results), unsafe_allow_html=True)
+    st.caption(
+        "Green is the best value in that column. Waiting = turnaround - burst, turnaround = finish - "
+        "arrival, response = first time on the CPU - arrival. Utilization and throughput are measured "
+        "over the span from the first arrival to the last finish."
+    )
+
+    st.markdown('<div class="os-h">Which rule wins</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="os-note">' + " ".join(winner_sentences(results)) + "</div>",
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        '<div class="os-h">Average waiting and turnaround, as bars</div>', unsafe_allow_html=True
+    )
+    st.markdown(compare_chart_html(results), unsafe_allow_html=True)
+    st.caption("Blue is average waiting time, amber is average turnaround time, on one shared scale.")
+
+    st.markdown('<div class="os-h">Waiting time, process by process</div>', unsafe_allow_html=True)
+    st.markdown(waits_table_html(processes, results, order), unsafe_allow_html=True)
+    heaviest_name, heaviest_wait = max(
+        (
+            (
+                job["name"],
+                max(
+                    next(row for row in r["rows"] if row["Process"] == job["name"])["Wait"]
+                    for r in results
+                ),
+            )
+            for job in cpu_scheduler.as_jobs(processes)
+        ),
+        key=lambda pair: pair[1],
+    )
+    st.caption(
+        f"The heaviest single wait is {heaviest_name} at {heaviest_wait} units. When one process sits "
+        "far above the others in its row, that process is carrying the cost of the rule."
+    )
+
+    st.markdown('<div class="os-h">Busy, idle and the switches</div>', unsafe_allow_html=True)
+    chosen = st.selectbox(
+        "Rule to look at in detail",
+        options=[r["title"] for r in results],
+        index=0,
+        key="dash_rule",
+        help="The busy share, the switches and the per-process table below all follow this choice.",
+    )
+    picked = next(r for r in results if r["title"] == chosen)
+    st.markdown(busy_idle_html(picked["counted"]), unsafe_allow_html=True)
+
+    points = switch_points(picked["timeline"])
+    if points:
+        described = "; ".join(
+            f"{moment}: {before or 'idle'} to {after or 'idle'}"
+            for moment, before, after in points
+        )
+        st.markdown(
+            f'<div class="os-waits">The CPU changed hands at {described}.</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="os-waits">The CPU never changed hands on this input.</div>',
+            unsafe_allow_html=True,
+        )
+
+    st.markdown(
+        f'<div class="os-h">{picked["title"]}, process by process</div>', unsafe_allow_html=True
+    )
+    st.markdown(metrics_table_html(picked["title"], picked["rows"], order), unsafe_allow_html=True)
+    st.caption(
+        "These are the same numbers the CPU section shows for this rule on this input; both read "
+        "them from cpu_scheduler.py."
+    )
+
 
 def render_cpu_tab():
     st.title("OS Replay: CPU scheduling")
@@ -2987,6 +3285,13 @@ SECTIONS = [
         "of each process, CPU utilization, throughput, context switches and the averages.",
     ),
     (
+        "Dashboard",
+        "dashboard",
+        "All seven rules on the same processes in one view: the headline numbers, which rule wins on "
+        "each measure, the averages as bars, waiting time per process, the busy and idle share, and "
+        "the per-process breakdown of the rule you pick.",
+    ),
+    (
         "Memory allocation",
         "memory",
         "First fit on a memory layout you build yourself, one request at a time, with the reason "
@@ -3003,6 +3308,7 @@ SECTIONS = [
 
 RENDER = {
     "CPU scheduling": render_cpu_tab,
+    "Dashboard": render_dashboard_tab,
     "Memory allocation": render_memory_tab,
     "Page replacement": render_page_tab,
 }
