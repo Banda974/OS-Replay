@@ -112,7 +112,14 @@ SYSTEM_COLORS = {"OS": "#A9B8D6", "app-A": "#C9A7FF", "drivers": "#E8C16A"}
 REQUEST_COLORS = ["#7CB2FF", "#5EE39B", "#FFB877", "#FF9C9C", "#6FE3DA", "#C9A7FF"]
 
 RULES_TEXT = [
-    ("FCFS", "First Come, First Served: whoever arrived first runs first."),
+    (
+        "FCFS",
+        "First Come, First Served: whoever arrived first runs first, and it keeps the CPU until it is "
+        "finished. One long job at the front makes every short job behind it wait, and that is the "
+        "convoy effect: the short jobs travel in a convoy behind the long one. The two lecture cases "
+        "below are exactly this, and the same three processes give average waiting time 17 in one "
+        "order and 3 in the other.",
+    ),
     (
         "SJF (non-preemptive)",
         "Shortest Job First: when the CPU is free, the shortest waiting job runs. A running job is never interrupted.",
@@ -128,6 +135,24 @@ RULES_TEXT = [
         "Round Robin: every process gets at most {quantum} of time in one turn, then it goes to the back of "
         "the queue and the next one runs. Nobody waits for a long job to finish, and the price is more "
         "switching.",
+    ),
+    (
+        "Priority (non-preemptive)",
+        "Priority: every process carries a number and the SMALLEST number is the highest priority. When the "
+        "CPU is free, the waiting process with the best number runs to the end, so a better number that "
+        "arrives late has to wait for the one already running.",
+    ),
+    (
+        "Priority (preemptive)",
+        "Priority, preemptive: the same number, checked again every unit of time. A new arrival with a "
+        "better number than the running process takes the CPU at once, and the running process goes back "
+        "into the queue with the time it has left.",
+    ),
+    (
+        "Priority + Round Robin",
+        "Priority with Round Robin: the best number runs first, and processes that share a number take "
+        "turns, each for at most {quantum} of time, so one of them cannot hold the CPU while its equals "
+        "wait. A better number still takes the CPU at once.",
     ),
 ]
 
@@ -359,6 +384,20 @@ section[data-testid="stSidebar"] [data-testid="stCaptionContainer"] p { font-siz
 [data-testid="stAlertContainer"] p { color: inherit; }
 hr { border-color: rgba(255,255,255,0.10); }
 
+/* ---------- compare mode: the averages as bars ---------- */
+.cmp-key { display:flex; gap:16px; flex-wrap:wrap; font-size:12.5px; color:#9FB0D0; margin:10px 0 8px 0; }
+.cmp-row { display:flex; align-items:center; gap:10px; margin:4px 0; }
+.cmp-lab { flex:0 0 220px; width:220px; font-size:13px; color:#C7D3EA; }
+.cmp-track { position:relative; flex:1; height:22px; background:rgba(255,255,255,0.04);
+             border:1px solid rgba(255,255,255,0.08); border-radius:7px; overflow:hidden; }
+.cmp-fill { position:absolute; left:0; height:8px; border-radius:3px; min-width:2px; }
+.cmp-val { flex:0 0 96px; width:96px; text-align:right; font-size:12.5px; color:#E4EAF7;
+           font-variant-numeric:tabular-nums; }
+.os-tbl tr.changed td { background:rgba(139,92,246,0.16); }
+.os-tbl tr.changed td:first-child { box-shadow:inset 3px 0 0 #8B5CF6; }
+.case-pass { color:#4ADE80; font-weight:700; }
+.case-fail { color:#FF8A8A; font-weight:700; }
+
 /* ============================================================
    Motion. Everything here is inside the "no-preference" query, so
    a reader who has asked their system for less motion gets a still
@@ -480,13 +519,18 @@ def problems_box(problems):
 # CPU section - the same page as app_v2.py, with an editable table
 # ===========================================================================
 
-CPU_COLUMNS = ["Process", "Arrival", "Burst"]
+CPU_COLUMNS = ["Process", "Arrival", "Burst", "Priority"]
 
 
 def sample_cpu_rows():
     return [
-        {"Process": name, "Arrival": arrival, "Burst": burst}
-        for name, arrival, burst in cpu_scheduler.PROCESSES
+        {
+            "Process": job["name"],
+            "Arrival": str(job["arrival"]),
+            "Burst": str(job["burst"]),
+            "Priority": str(job["priority"]),
+        }
+        for job in cpu_scheduler.as_jobs(cpu_scheduler.PROCESSES)
     ]
 
 
@@ -497,6 +541,7 @@ def cpu_frame(rows):
                 "Process": as_text(r.get("Process")),
                 "Arrival": as_text(r.get("Arrival")),
                 "Burst": as_text(r.get("Burst")),
+                "Priority": as_text(r.get("Priority")),
             }
             for r in rows
         ],
@@ -505,7 +550,12 @@ def cpu_frame(rows):
 
 
 def validate_cpu(records):
-    """(processes, problems, empty_rows). Every problem is named, never guessed."""
+    """(processes, problems, empty_rows). Every problem is named, never guessed.
+
+    A process is (name, arrival, burst, priority). Priority is a whole number
+    from 0 up, and the smallest number is the highest priority, which is the
+    lecture's convention and the one the three priority rules use.
+    """
     problems = []
     processes = []
     empty_rows = 0
@@ -515,8 +565,9 @@ def validate_cpu(records):
         name_raw = record.get("Process")
         arrival_raw = record.get("Arrival")
         burst_raw = record.get("Burst")
+        priority_raw = record.get("Priority")
 
-        if blank(name_raw) and blank(arrival_raw) and blank(burst_raw):
+        if blank(name_raw) and blank(arrival_raw) and blank(burst_raw) and blank(priority_raw):
             empty_rows += 1
             continue
 
@@ -552,13 +603,22 @@ def validate_cpu(records):
         elif burst < 1:
             row_problems.append(f"{where}: burst must be at least 1 (it says {burst}).")
 
+        priority_ok, priority = whole_text(priority_raw)
+        if not priority_ok:
+            row_problems.append(
+                f"{where}: priority must be a whole number, 0 or more, the smallest number first "
+                f"(the cell says {as_text(priority_raw) or 'nothing'})."
+            )
+        elif priority < 0:
+            row_problems.append(f"{where}: priority cannot be negative (it says {priority}).")
+
         if row_problems:
             problems.extend(row_problems)
             continue
 
         if name.lower() not in seen:
             seen[name.lower()] = index
-        processes.append((name, arrival, burst))
+        processes.append((name, arrival, burst, priority))
 
     if not problems and not processes:
         problems.append(
@@ -589,23 +649,23 @@ def metrics(processes, timeline):
     Waiting is worked out as turnaround - burst, not as start - arrival,
     because a preemptive rule can pause a process after it has started: the
     two ways agree only when the process runs in one piece.
+
+    The numbers come from cpu_scheduler.metrics, so the page and the terminal
+    version can never disagree about the same timeline.
     """
     rows = []
-    for name, arrival, burst in processes:
-        pieces = [(start, end) for n, start, end in timeline if n == name]
-        start = min(s for s, _end in pieces)
-        finish = max(end for _start, end in pieces)
-        turnaround = finish - arrival
+    for row in cpu_scheduler.metrics(processes, timeline):
         rows.append(
             {
-                "Process": name,
-                "Arrival": arrival,
-                "Burst": burst,
-                "Start": start,
-                "Finish": finish,
-                "Wait": turnaround - burst,
-                "Turnaround": turnaround,
-                "Response": start - arrival,
+                "Process": row["name"],
+                "Arrival": row["arrival"],
+                "Burst": row["burst"],
+                "Priority": row["priority"],
+                "Start": row["start"],
+                "Finish": row["finish"],
+                "Wait": row["wait"],
+                "Turnaround": row["turnaround"],
+                "Response": row["response"],
             }
         )
     return rows
@@ -707,7 +767,7 @@ def bar_html(timeline, total, order, step):
     return "".join(parts)
 
 
-def card_html(title, sub, timeline, total, rows, order, step):
+def card_html(title, sub, timeline, total, rows, order, step, counted):
     wait_line = "  |  ".join(f"{r['Process']} waits {r['Wait']}" for r in rows)
     resumed = resumed_note(timeline)
     extra = ""
@@ -720,7 +780,10 @@ def card_html(title, sub, timeline, total, rows, order, step):
         + bar_html(timeline, total, order, step)
         + f'<div class="os-waits">{wait_line}  |  average wait <b>{average(rows, "Wait"):.2f}</b></div>'
         + f'<div class="os-waits">average turnaround <b>{average(rows, "Turnaround"):.2f}</b>'
-        + f'  |  average response <b>{average(rows, "Response"):.2f}</b></div>'
+        + f'  |  average response <b>{average(rows, "Response"):.2f}</b>'
+        + f'  |  CPU busy <b>{counted["cpu_utilization"]:.0%}</b>'
+        + f'  |  throughput <b>{counted["throughput"]:.2f}</b>'
+        + f'  |  context switches <b>{counted["context_switches"]}</b></div>'
         + extra
         + "</div>"
     )
@@ -746,9 +809,9 @@ def explain_pair(processes, tl_a, tl_b, name_a, name_b, rows_a, rows_b):
 
     finished = {n for n, _s, e in tl_a if n is not None and e <= moment}
     ready = [
-        (n, arrival, burst)
-        for n, arrival, burst in processes
-        if arrival <= moment and n not in finished
+        (job["name"], job["arrival"], job["burst"])
+        for job in cpu_scheduler.as_jobs(processes)
+        if job["arrival"] <= moment and job["name"] not in finished
     ]
     ready_text = ", ".join(f"{n} (needs {b})" for n, _arrival, b in ready)
 
@@ -841,8 +904,8 @@ def explain_preemptive(processes, tl_a, tl_b, name_a, name_b, rows_a, rows_b):
         if worse:
             lines.append(
                 "The average goes down, but not for everyone: the jobs that get pushed back pay for it. "
-                "With a steady stream of short arrivals that job can wait a long time, which is the "
-                "starvation risk of SRTF."
+                "With a steady stream of short arrivals or better priorities that job can wait a long "
+                "time, and that is the starvation risk of a rule like this one."
             )
         else:
             lines.append("The average goes down and no process waits longer than under the rule before it.")
@@ -860,24 +923,28 @@ def units_text(count):
 
 
 def cpu_rules(quantum):
-    """The rules the page shows, each with the call that runs it.
+    """The seven rules the page shows, each with the call that runs it.
 
-    FCFS and SJF hand a pick function to cpu_scheduler.simulate, which runs
-    whoever is picked to the end. SRTF needs the choice to be made again every
-    unit of time, so it uses simulate_preemptive. Both return the same
-    timeline shape, so everything below treats the three the same way.
+    FCFS, SJF and non-preemptive Priority hand a pick function to
+    cpu_scheduler.simulate, which runs whoever is picked to the end. SRTF and
+    preemptive Priority need the choice made again every unit of time, so they
+    use simulate_preemptive. Round Robin and Priority with Round Robin have
+    their own queue engine. Every rule returns the same timeline shape, so
+    everything below treats the seven the same way.
     """
     rules = [
         {
             "title": RULES_TEXT[0][0],
             "sub": RULES_TEXT[0][1],
             "preemptive": False,
+            "remaining": False,
             "run": lambda processes: cpu_scheduler.simulate(processes, cpu_scheduler.fcfs_pick),
         },
         {
             "title": RULES_TEXT[1][0],
             "sub": RULES_TEXT[1][1],
             "preemptive": False,
+            "remaining": False,
             "run": lambda processes: cpu_scheduler.simulate(processes, cpu_scheduler.sjf_pick),
         },
     ]
@@ -887,6 +954,7 @@ def cpu_rules(quantum):
                 "title": RULES_TEXT[2][0],
                 "sub": RULES_TEXT[2][1],
                 "preemptive": True,
+                "remaining": True,
                 "run": lambda processes: cpu_scheduler.simulate_preemptive(
                     processes, cpu_scheduler.srtf_pick
                 ),
@@ -897,7 +965,39 @@ def cpu_rules(quantum):
                 "title": f"{RULES_TEXT[3][0]} (q={quantum})",
                 "sub": RULES_TEXT[3][1].format(quantum=units_text(quantum)),
                 "preemptive": True,
+                "remaining": False,
                 "run": lambda processes: cpu_scheduler.simulate_round_robin(processes, quantum),
+            }
+        )
+        rules.append(
+            {
+                "title": RULES_TEXT[4][0],
+                "sub": RULES_TEXT[4][1],
+                "preemptive": False,
+                "remaining": False,
+                "run": lambda processes: cpu_scheduler.simulate(processes, cpu_scheduler.priority_pick),
+            }
+        )
+        rules.append(
+            {
+                "title": RULES_TEXT[5][0],
+                "sub": RULES_TEXT[5][1],
+                "preemptive": True,
+                "remaining": True,
+                "run": lambda processes: cpu_scheduler.simulate_preemptive(
+                    processes, cpu_scheduler.priority_pick
+                ),
+            }
+        )
+        rules.append(
+            {
+                "title": f"{RULES_TEXT[6][0]} (q={quantum})",
+                "sub": RULES_TEXT[6][1].format(quantum=units_text(quantum)),
+                "preemptive": True,
+                "remaining": False,
+                "run": lambda processes: cpu_scheduler.simulate_priority_round_robin(
+                    processes, quantum
+                ),
             }
         )
     return rules
@@ -939,7 +1039,7 @@ def sample_mem_payload():
 
 def cpu_add_row():
     rows = list(st.session_state["cpu_rows"])
-    rows.append({"Process": "", "Arrival": "0", "Burst": "1"})
+    rows.append({"Process": "", "Arrival": "0", "Burst": "1", "Priority": "0"})
     st.session_state["cpu_rows"] = rows
     st.session_state["cpu_rev"] += 1
 
@@ -1045,7 +1145,7 @@ def metrics_table_html(title, rows, order):
     """One rule's numbers, process by process, with the averages underneath."""
     head = (
         "<th>Process</th>"
-        '<th class="num">Arrival</th><th class="num">Burst</th>'
+        '<th class="num">Arrival</th><th class="num">Burst</th><th class="num">Priority</th>'
         '<th class="num">Start</th><th class="num">Finish</th>'
         '<th class="num">Waiting</th><th class="num">Turnaround</th><th class="num">Response</th>'
     )
@@ -1057,6 +1157,7 @@ def metrics_table_html(title, rows, order):
             f"<td>{dot}{r['Process']}</td>"
             f'<td class="num">{r["Arrival"]}</td>'
             f'<td class="num">{r["Burst"]}</td>'
+            f'<td class="num">{r["Priority"]}</td>'
             f'<td class="num">{r["Start"]}</td>'
             f'<td class="num">{r["Finish"]}</td>'
             f'<td class="num">{r["Wait"]}</td>'
@@ -1067,7 +1168,7 @@ def metrics_table_html(title, rows, order):
     body.append(
         "<tr>"
         "<td><b>Average</b></td>"
-        '<td class="num flat">-</td><td class="num flat">-</td>'
+        '<td class="num flat">-</td><td class="num flat">-</td><td class="num flat">-</td>'
         '<td class="num flat">-</td><td class="num flat">-</td>'
         f'<td class="num"><b>{average(rows, "Wait"):.2f}</b></td>'
         f'<td class="num"><b>{average(rows, "Turnaround"):.2f}</b></td>'
@@ -1080,24 +1181,118 @@ def metrics_table_html(title, rows, order):
     )
 
 
-def averages_table_html(results):
-    """One row per rule, one column per average, the lowest in each column green."""
-    measures = [
-        ("Wait", "Average waiting"),
-        ("Turnaround", "Average turnaround"),
-        ("Response", "Average response"),
-    ]
-    lowest = {key: min(average(r["rows"], key) for r in results) for key, _label in measures}
-    head = "<th>Rule</th>" + "".join(f'<th class="num">{label}</th>' for _key, label in measures)
+def compare_table_html(results):
+    """Compare mode's table: the two averages and what each rule costs in switches."""
+    lowest = {
+        key: min(average(r["rows"], key) for r in results) for key in ("Wait", "Turnaround")
+    }
+    fewest = min(r["counted"]["context_switches"] for r in results)
+    head = (
+        "<th>Rule</th>"
+        '<th class="num">Average waiting</th><th class="num">Average turnaround</th>'
+        '<th class="num">Context switches</th>'
+    )
     body = []
     for r in results:
         cells = [f"<td>{r['title']}</td>"]
-        for key, _label in measures:
+        for key in ("Wait", "Turnaround"):
             value = average(r["rows"], key)
             cls = "num good" if value == lowest[key] else "num"
             cells.append(f'<td class="{cls}">{value:.2f}</td>')
+        switches = r["counted"]["context_switches"]
+        cls = "num good" if switches == fewest else "num"
+        cells.append(f'<td class="{cls}">{switches}</td>')
         body.append("<tr>" + "".join(cells) + "</tr>")
-    return f'<table class="os-tbl"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+    return (
+        f'<table class="os-tbl"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+    )
+
+
+def compare_chart_html(results):
+    """The same two averages as bars, one pair per rule on one shared scale."""
+    widest = max(
+        max(average(r["rows"], "Wait"), average(r["rows"], "Turnaround")) for r in results
+    )
+    widest = widest or 1
+    parts = [
+        '<div class="cmp-key">'
+        '<span><span class="os-dot" style="background:#7CB2FF"></span>average waiting</span>'
+        '<span><span class="os-dot" style="background:#FFB877"></span>average turnaround</span>'
+        "</div>"
+    ]
+    for r in results:
+        wait = average(r["rows"], "Wait")
+        turn = average(r["rows"], "Turnaround")
+        parts.append(
+            '<div class="cmp-row">'
+            f'<div class="cmp-lab">{r["title"]}</div>'
+            '<div class="cmp-track">'
+            f'<div class="cmp-fill" style="top:2px;width:{wait / widest * 100:.2f}%;background:#7CB2FF"></div>'
+            f'<div class="cmp-fill" style="bottom:2px;width:{turn / widest * 100:.2f}%;background:#FFB877"></div>'
+            "</div>"
+            f'<div class="cmp-val">{wait:.2f} / {turn:.2f}</div>'
+            "</div>"
+        )
+    return "".join(parts)
+
+
+def criteria_table_html(results):
+    """The scheduling criteria panel: one row per rule."""
+    head = (
+        "<th>Rule</th>"
+        '<th class="num">CPU utilization</th><th class="num">Throughput</th>'
+        '<th class="num">Average turnaround</th><th class="num">Average waiting</th>'
+        '<th class="num">Average response</th>'
+    )
+    body = []
+    for r in results:
+        counted = r["counted"]
+        body.append(
+            "<tr>"
+            f"<td>{r['title']}</td>"
+            f'<td class="num">{counted["cpu_utilization"]:.0%}</td>'
+            f'<td class="num">{counted["throughput"]:.2f}</td>'
+            f'<td class="num">{counted["avg_turnaround"]:.2f}</td>'
+            f'<td class="num">{counted["avg_wait"]:.2f}</td>'
+            f'<td class="num">{counted["avg_response"]:.2f}</td>'
+            "</tr>"
+        )
+    return (
+        f'<table class="os-tbl"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+    )
+
+
+def remaining_table_html(processes, timeline, order):
+    """The lecture's Remaining column: one row per unit of time.
+
+    Every row is one unit of time, and the numbers are what each process has
+    left after that unit. A highlighted row is a moment the process on the CPU
+    changes, which is exactly where a preemption shows up.
+    """
+    jobs = cpu_scheduler.as_jobs(processes)
+    names = [job["name"] for job in jobs]
+    head = '<th class="num">Time</th><th>On the CPU</th>' + "".join(
+        f'<th class="num">{name} left</th>' for name in names
+    )
+    body = []
+    previous = None
+    for row in cpu_scheduler.remaining_table(processes, timeline):
+        changed = row["running"] != previous
+        cells = [
+            f'<td class="num">{row["moment"]}-{row["moment"] + 1}</td>',
+            f'<td>{row["running"] or "idle"}</td>',
+        ]
+        for name in names:
+            left = row["remaining"][name]
+            cls = "num good" if left == 0 else "num"
+            cells.append(f'<td class="{cls}">{left}</td>')
+        body.append(
+            f'<tr class="{"changed" if changed else ""}">' + "".join(cells) + "</tr>"
+        )
+        previous = row["running"]
+    return (
+        f'<table class="os-tbl"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
+    )
 
 
 def waits_table_html(processes, results, order):
@@ -1109,7 +1304,8 @@ def waits_table_html(processes, results, order):
         + "".join(f'<th class="num">Waiting under {t}</th>' for t in titles)
     )
     body = []
-    for name, arrival, burst in processes:
+    for job in cpu_scheduler.as_jobs(processes):
+        name, arrival, burst = job["name"], job["arrival"], job["burst"]
         values = [by_rule[t][name]["Wait"] for t in titles]
         low = min(values)
         one_winner = values.count(low) < len(values)
@@ -1126,9 +1322,146 @@ def waits_table_html(processes, results, order):
     return f'<table class="os-tbl"><thead><tr>{head}</tr></thead><tbody>{"".join(body)}</tbody></table>'
 
 
+def load_case(case_id):
+    """Put one lecture case into the process table and run it."""
+    case = next(c for c in cpu_scheduler.TEST_CASES if c["id"] == case_id)
+    st.session_state["cpu_rows"] = [
+        {"Process": name, "Arrival": str(arrival), "Burst": str(burst), "Priority": str(priority)}
+        for name, arrival, burst, priority in case["processes"]
+    ]
+    st.session_state["cpu_rev"] += 1
+    st.session_state["cpu_quantum_kept"] = case["quantum"]
+    st.session_state["cpu_quantum"] = case["quantum"]
+    st.session_state["cpu_last_run"] = cpu_payload(case["processes"], case["quantum"])
+
+
+def render_convoy():
+    """The lecture's two FCFS cases, side by side, as the convoy effect demo."""
+    st.markdown(
+        '<div class="os-note"><b>The convoy effect.</b> FCFS serves whoever arrived first, so one long '
+        "job at the front makes every short job behind it wait. Both runs below use the lecture's three "
+        "processes: P1 needs 24 units, P2 and P3 need 3 each. Nothing about the processes changes "
+        "between the two runs, only the order they are listed in.</div>",
+        unsafe_allow_html=True,
+    )
+    for case in [c for c in cpu_scheduler.TEST_CASES if c["id"].startswith("convoy")]:
+        timeline = cpu_scheduler.simulate(case["processes"], cpu_scheduler.fcfs_pick)
+        rows = metrics(case["processes"], timeline)
+        order = [job["name"] for job in cpu_scheduler.as_jobs(case["processes"])]
+        total = max(end for _name, _start, end in timeline) or 1
+        st.markdown(
+            '<div class="os-card">'
+            f'<div class="os-rule">{case["title"]}</div>'
+            f'<div class="os-sub">{case["note"]}</div>'
+            + bar_html(timeline, total, order, 2 if total > 16 else 1)
+            + f'<div class="os-waits">average waiting <b>{average(rows, "Wait"):.2f}</b>'
+            f'  |  average turnaround <b>{average(rows, "Turnaround"):.2f}</b></div>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        st.write("")
+
+
+def render_starvation():
+    """One low-priority process, ten better ones, with and without aging."""
+    demo = cpu_scheduler.starvation_demo(2)
+    order = [job["name"] for job in cpu_scheduler.as_jobs(cpu_scheduler.STARVATION_PROCESSES)]
+    st.markdown(
+        '<div class="os-note"><b>Starvation.</b> LOW has priority 5 and ten processes with priority 1 '
+        "arrive behind it. A better number always wins, so a priority rule alone can leave LOW waiting "
+        "for as long as new work keeps arriving. <b>Aging</b> answers that: for every 2 units LOW spends "
+        "waiting, its priority number drops by one, until it is too important to pass over.</div>",
+        unsafe_allow_html=True,
+    )
+    for key, title, sub in (
+        (
+            "without",
+            "Without aging",
+            "Priority alone: LOW waits until every better process has finished.",
+        ),
+        ("with_aging", "With aging", "The same processes, with aging switched on."),
+    ):
+        run = demo[key]
+        total = max(end for _name, _start, end in run["timeline"]) or 1
+        st.markdown(
+            '<div class="os-card">'
+            f'<div class="os-rule">{title}</div>'
+            f'<div class="os-sub">{sub}</div>'
+            + bar_html(run["timeline"], total, order, 2)
+            + f'<div class="os-waits">LOW first reaches the CPU at <b>{run["first_run"]}</b>'
+            f'  |  LOW waits <b>{run["low_wait"]}</b> units'
+            f'  |  average waiting <b>{average(run["rows"], "wait"):.2f}</b></div>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        st.write("")
+
+    st.caption(
+        f"Aging here improves a waiting process by one priority number every {demo['step']} units. "
+        "Turn it off and LOW is served last; turn it on and it is served at "
+        f"{demo['with_aging']['first_run']} instead of {demo['without']['first_run']}."
+    )
+
+
+def render_test_cases():
+    """Every lecture case, run, with pass or fail against the lecture's answer."""
+    checks = cpu_scheduler.check_cases()
+    passed = sum(1 for check in checks if check["ok"])
+    st.markdown(
+        '<div class="os-note">Each case is built in, with the answer the lecture gives for it. The app '
+        "runs the case and compares its own numbers with that answer: "
+        f"<b>{passed} of {len(checks)} checks pass</b>. A case that fails means a rule has drifted, "
+        "not that the expected number should be changed.</div>",
+        unsafe_allow_html=True,
+    )
+    for case in cpu_scheduler.TEST_CASES:
+        rows = [check for check in checks if check["case"] == case["title"]]
+        body = []
+        for check in rows:
+            mark = (
+                '<span class="case-pass">pass</span>'
+                if check["ok"]
+                else '<span class="case-fail">FAIL</span>'
+            )
+            body.append(
+                "<tr>"
+                f"<td>{check['rule']}</td>"
+                f"<td>{check['measure']}</td>"
+                f'<td class="num">{check["expected"]:.2f}</td>'
+                f'<td class="num">{check["got"]:.2f}</td>'
+                f"<td>{mark}</td>"
+                "</tr>"
+            )
+        st.markdown(f'<div class="os-h">{case["title"]}</div>', unsafe_allow_html=True)
+        st.markdown(f'<div class="os-sub">{case["note"]}</div>', unsafe_allow_html=True)
+        st.markdown(
+            '<table class="os-tbl"><thead><tr><th>Rule</th><th>Measure</th>'
+            '<th class="num">Expected</th><th class="num">The app gives</th><th>Result</th>'
+            f'</tr></thead><tbody>{"".join(body)}</tbody></table>',
+            unsafe_allow_html=True,
+        )
+        st.button(
+            "Load this case into the table above",
+            key="load_case_" + case["id"],
+            on_click=load_case,
+            args=(case["id"],),
+        )
+
+
+def render_extra_panels(processes, quantum):
+    """The three demonstrations that sit under a run."""
+    st.markdown("---", unsafe_allow_html=True)
+    with st.expander("The convoy effect: the same three processes in two orders"):
+        render_convoy()
+    with st.expander("Starvation and aging"):
+        render_starvation()
+    with st.expander("The lecture test cases, with their expected answers"):
+        render_test_cases()
+
+
 def render_cpu_results(processes, quantum):
     rules = cpu_rules(quantum)
-    order = [name for name, _, _ in processes]
+    order = [job["name"] for job in cpu_scheduler.as_jobs(processes)]
 
     results = []
     for rule in rules:
@@ -1138,8 +1471,10 @@ def render_cpu_results(processes, quantum):
                 "title": rule["title"],
                 "sub": rule["sub"],
                 "preemptive": rule["preemptive"],
+                "remaining": rule["remaining"],
                 "timeline": timeline,
                 "rows": metrics(processes, timeline),
+                "counted": cpu_scheduler.criteria(processes, timeline),
             }
         )
 
@@ -1148,25 +1483,58 @@ def render_cpu_results(processes, quantum):
     step = 1 if total <= 16 else max(1, round(total / 12))
 
     legend = "".join(
-        f'<span><span class="os-dot" style="background:{color_for(name, order)}"></span>'
-        f"{name}: arrives {arrival}, needs {burst}</span>"
-        for name, arrival, burst in processes
+        f'<span><span class="os-dot" style="background:{color_for(job["name"], order)}"></span>'
+        f'{job["name"]}: arrives {job["arrival"]}, needs {job["burst"]}, '
+        f'priority {job["priority"]}</span>'
+        for job in cpu_scheduler.as_jobs(processes)
     )
     st.markdown(f'<div class="os-legend">{legend}</div>', unsafe_allow_html=True)
 
+    compare = st.toggle(
+        "Compare mode: every rule on this input, with the averages as bars",
+        value=True,
+        key="cpu_compare",
+        help="Runs all seven rules on the same processes and lines up their averages and the "
+             "number of context switches each one costs.",
+    )
+    if compare:
+        st.markdown('<div class="os-h">Compare mode</div>', unsafe_allow_html=True)
+        st.markdown(compare_table_html(results), unsafe_allow_html=True)
+        st.markdown(compare_chart_html(results), unsafe_allow_html=True)
+        st.caption(
+            "Both bars in a row use the same scale across every rule: blue is average waiting time, "
+            "amber is average turnaround time. Green marks the best rule in each column. A context "
+            "switch is one change of the process holding the CPU."
+        )
+
     for r in results:
         st.markdown(
-            card_html(r["title"], r["sub"], r["timeline"], total, r["rows"], order, step),
+            card_html(
+                r["title"], r["sub"], r["timeline"], total, r["rows"], order, step, r["counted"]
+            ),
             unsafe_allow_html=True,
         )
+        if r["remaining"]:
+            st.markdown(
+                '<div class="os-h" style="margin-top:10px">The Remaining column, unit by unit</div>',
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                remaining_table_html(processes, r["timeline"], order), unsafe_allow_html=True
+            )
+            st.caption(
+                "One row per unit of time, and the number is what each process has left after that "
+                "unit. The highlighted rows are the moments the process on the CPU changes: that is "
+                "where a preemption shows."
+            )
         st.write("")
 
-    st.markdown('<div class="os-h">The averages, side by side</div>', unsafe_allow_html=True)
-    st.markdown(averages_table_html(results), unsafe_allow_html=True)
+    st.markdown('<div class="os-h">Scheduling criteria</div>', unsafe_allow_html=True)
+    st.markdown(criteria_table_html(results), unsafe_allow_html=True)
     st.caption(
-        "Green is the lowest average for that measure on this input. "
-        "Waiting = turnaround - burst, turnaround = finish - arrival, "
-        "response = first time on the CPU - arrival."
+        "CPU utilization is the time the CPU was busy over the span from the first arrival to the last "
+        "finish. Throughput is processes finished per unit of that span. Waiting = turnaround - burst, "
+        "turnaround = finish - arrival, response = first time on the CPU - arrival."
     )
 
     st.markdown('<div class="os-h">Every process, every measure</div>', unsafe_allow_html=True)
@@ -1191,6 +1559,15 @@ def render_cpu_results(processes, quantum):
             (results[2], results[3],
              pair_note(explain_turns, results[2], results[3], processes, quantum))
         )
+    if len(results) > 5:
+        pairs.append(
+            (results[4], results[5], pair_note(explain_preemptive, results[4], results[5], processes))
+        )
+    if len(results) > 6:
+        pairs.append(
+            (results[5], results[6],
+             pair_note(explain_turns, results[5], results[6], processes, quantum))
+        )
     for left, right, note in pairs:
         st.markdown(
             f'<div class="os-h" style="margin-top:14px">{left["title"]} vs {right["title"]}</div>',
@@ -1202,7 +1579,6 @@ def render_cpu_results(processes, quantum):
         "The rules come from cpu_scheduler.py in this folder; the processes above are yours. "
         "Nothing is saved: the file keeps its own sample list."
     )
-
 
 def render_cpu_tab():
     st.title("OS Replay: CPU scheduling")
@@ -1236,8 +1612,8 @@ def render_cpu_tab():
     st.markdown(
         '<div class="os-help">'
         "<b>To change a number:</b> click the cell, type the new value, press <kbd>Enter</kbd>. "
-        "Arrival and burst are whole numbers: type digits only, so 2.5 is refused with a message instead of "
-        "being rounded.<br>"
+        "Arrival, burst and priority are whole numbers: type digits only, so 2.5 is refused with a "
+        "message instead of being rounded. <b>The smallest priority number runs first.</b><br>"
         "<b>To add a row:</b> press <b>Add a process</b>, or click the <b>+</b> at the bottom of the table.<br>"
         "<b>To delete a row:</b> choose it in <b>Row to delete</b> and press <b>Delete that row</b>, "
         "or tick the box on the left of the row and click the bin icon above the table.<br>"
@@ -1259,6 +1635,11 @@ def render_cpu_tab():
             ),
             "Burst": st.column_config.TextColumn(
                 "Burst", help="How much CPU time it needs: a whole number, 1 or more."
+            ),
+            "Priority": st.column_config.TextColumn(
+                "Priority",
+                help="The priority number: a whole number, 0 or more. The SMALLEST number is the "
+                     "highest priority, which is the lecture's convention.",
             ),
         },
     )
@@ -1356,6 +1737,7 @@ def render_cpu_tab():
             icon="⏳",
         )
     render_cpu_results(stored, run["quantum"])
+    render_extra_panels(stored, run["quantum"])
 
 
 # ===========================================================================
@@ -2540,15 +2922,16 @@ SECTIONS = [
     (
         "CPU scheduling",
         "cpu",
-        "Four rules on the same processes - FCFS, SJF, SRTF and Round Robin - with the "
-        "timeline, the waiting, turnaround and response time of each process, and the averages.",
+        "Seven rules on the same processes - FCFS, SJF, SRTF, Round Robin and the three Priority "
+        "rules - with the timeline, the Remaining column, the waiting, turnaround and response time "
+        "of each process, CPU utilization, throughput, context switches and the averages.",
     ),
     (
         "Memory allocation",
         "memory",
-        "First fit on a memory layout you build yourself, one request at a time, with the "
-        "reason written out for every placement and every refusal. Best fit and worst fit "
-        "are not built yet: this section shows first fit only.",
+        "First fit on a memory layout you build yourself, one request at a time, with the reason "
+        "written out for every placement and every refusal. Best fit and worst fit are not built "
+        "yet: this section shows first fit only.",
     ),
     (
         "Page replacement",
